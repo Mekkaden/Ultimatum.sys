@@ -596,7 +596,11 @@ export default function Home() {
                   onClick={() => router.push("/auth?mode=login")}
                   whileHover={{ scale: 1.02 }}
                   whileTap={{ scale: 0.98 }}
-                  className="w-full font-bold tracking-[0.15em] uppercase py-3 px-6 text-[10px] md:text-xs rounded-full bg-transparent text-neutral-500 hover:text-white transition-all mt-2"
+                  className="w-full font-black tracking-[0.15em] uppercase py-4 px-8 text-xs md:text-sm rounded-full text-white transition-all mt-4"
+                  style={{
+                    background: "linear-gradient(135deg, #2563eb 0%, #0ea5e9 55%, #38bdf8 100%)",
+                    boxShadow: "0 10px 28px rgba(37, 99, 235, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.25)",
+                  }}
                 >
                   RETURNING USER? LOGIN
                 </motion.button>
