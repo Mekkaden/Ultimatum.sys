@@ -1300,7 +1300,7 @@ export default function DietDashboard({ plan: planProp, isOffline: isOfflineProp
                 />
                 <button
                   type="button"
-                  onClick={handleVoiceInput}
+                  onClick={toggleListen}
                   title="Voice input"
                   className={`absolute right-3 top-3 w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
                     isListening ? "bg-[#9ae62e] text-black animate-pulse" : "bg-white/[0.06] text-neutral-400 hover:text-white"
