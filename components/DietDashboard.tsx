@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Search, Plus, Loader2, RefreshCw, WifiOff, Mic, Pencil, X, Save, Flame } from 'lucide-react';
+import { Search, Plus, Loader2, RefreshCw, WifiOff, Mic, Pencil, X, Save, Flame, Camera, Image as ImageIcon, Tag, Sparkles } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { getAuthHeaders } from '@/lib/utils';
 import { RecalculateMacrosModal } from '@/components/RecalculateMacrosModal';
@@ -14,6 +14,75 @@ interface ParsedMacros {
   protein: number;
   carbs: number;
   fats: number;
+  items?: string[];
+}
+
+const MAX_AI_SCANS_PER_DAY = 6;
+const MAX_AI_TEXT_PER_DAY = 10;
+
+function getTodayKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function readDailyQuota(storageKey: string): number {
+  if (typeof window === "undefined") return 0;
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw);
+    return parsed?.date === getTodayKey() ? Number(parsed.count) || 0 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function incrementDailyQuota(storageKey: string): number {
+  const next = readDailyQuota(storageKey) + 1;
+  try {
+    localStorage.setItem(storageKey, JSON.stringify({ date: getTodayKey(), count: next }));
+  } catch {}
+  return next;
+}
+
+function getAiApiUrl(path: string): string {
+  if (
+    typeof window !== "undefined" &&
+    (window.location.protocol === "capacitor:" ||
+      (window.location.hostname === "localhost" && (window as any).Capacitor?.isNativePlatform?.()))
+  ) {
+    return `https://www.ultimatum.website${path}`;
+  }
+  return path;
+}
+
+async function compressImageToJpegBase64(fileOrDataUrl: File | string, maxDim = 1024): Promise<string> {
+  const src =
+    typeof fileOrDataUrl === "string"
+      ? fileOrDataUrl
+      : await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ""));
+          reader.onerror = reject;
+          reader.readAsDataURL(fileOrDataUrl);
+        });
+
+  return new Promise((resolve) => {
+    const img = new window.Image();
+    img.onload = () => {
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return resolve(src);
+      ctx.drawImage(img, 0, 0, w, h);
+      resolve(canvas.toDataURL("image/jpeg", 0.82));
+    };
+    img.onerror = () => resolve(src);
+    img.src = src;
+  });
 }
 
 interface DietPlan {
@@ -335,56 +404,178 @@ export default function DietDashboard({ plan: planProp, isOffline: isOfflineProp
 
   const [isScanningImage, setIsScanningImage] = useState(false);
   const [imageScanResult, setImageScanResult] = useState<ParsedMacros | null>(null);
+  const [scanMode, setScanMode] = useState<"meal" | "label">("meal");
+  const [scanPreviewUrl, setScanPreviewUrl] = useState<string | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [textError, setTextError] = useState<string | null>(null);
+  const [scanMultiplier, setScanMultiplier] = useState<number>(1);
+  const [textMultiplier, setTextMultiplier] = useState<number>(1);
+  const [scansUsedToday, setScansUsedToday] = useState<number>(0);
+  const [textsUsedToday, setTextsUsedToday] = useState<number>(0);
+  const [isCameraOpen, setIsCameraOpen] = useState(false);
 
-  async function handleImageUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const cameraFileInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setScansUsedToday(readDailyQuota("ultimatum_ai_scan_quota"));
+    setTextsUsedToday(readDailyQuota("ultimatum_ai_text_quota"));
+    return () => {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+      }
+    };
+  }, []);
+
+  const stopCamera = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    setIsCameraOpen(false);
+  };
+
+  const startCamera = async (mode: "meal" | "label") => {
+    setScanMode(mode);
+    setScanError(null);
+    if (scansUsedToday >= MAX_AI_SCANS_PER_DAY) {
+      setScanError(`Daily limit reached (${MAX_AI_SCANS_PER_DAY}/${MAX_AI_SCANS_PER_DAY} scans used today). Resets tomorrow.`);
+      return;
+    }
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      cameraFileInputRef.current?.click();
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      setIsCameraOpen(true);
+      setTimeout(() => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          videoRef.current.play().catch(() => {});
+        }
+      }, 60);
+    } catch {
+      // Permission denied or desktop without camera — fall back to native file/camera picker
+      cameraFileInputRef.current?.click();
+    }
+  };
+
+  const analyzeImageBase64 = async (rawBase64: string, mode: "meal" | "label") => {
+    const used = readDailyQuota("ultimatum_ai_scan_quota");
+    if (used >= MAX_AI_SCANS_PER_DAY) {
+      setScanError(`Daily limit reached (${MAX_AI_SCANS_PER_DAY}/${MAX_AI_SCANS_PER_DAY} scans used today). Resets tomorrow.`);
+      return;
+    }
 
     setIsScanningImage(true);
     setImageScanResult(null);
+    setScanError(null);
+    setScanMultiplier(1);
 
-    const reader = new FileReader();
-    reader.onload = async (event) => {
-      const base64 = event.target?.result as string;
-      try {
-        const res = await fetch("https://www.ultimatum.website/api/ai-image-scan", {
-          method: "POST",
-          headers: getAuthHeaders(),
-          body: JSON.stringify({ imageBase64: base64, mimeType: file.type })
-        });
-        if (!res.ok) throw new Error("Failed to scan image");
-        const data = await res.json();
-        setImageScanResult(data);
-      } catch (err) {
-        console.error(err);
-        alert("Error scanning image. Please try again.");
-      } finally {
-        setIsScanningImage(false);
+    try {
+      const compressed = await compressImageToJpegBase64(rawBase64);
+      setScanPreviewUrl(compressed);
+
+      const res = await fetch(getAiApiUrl("/api/ai-image-scan"), {
+        method: "POST",
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          imageBase64: compressed,
+          mimeType: "image/jpeg",
+          scanMode: mode,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setScanError(data?.error || "Could not analyze image.");
+        return;
       }
-    };
-    reader.readAsDataURL(file);
+      setImageScanResult({
+        foodName: data.name || (mode === "label" ? "Nutrition Label" : "Scanned Meal"),
+        calories: Number(data.calories) || 0,
+        protein: Number(data.protein) || 0,
+        carbs: Number(data.carbs) || 0,
+        fats: Number(data.fats) || 0,
+        items: Array.isArray(data.items) ? data.items : [],
+      });
+      setScansUsedToday(incrementDailyQuota("ultimatum_ai_scan_quota"));
+    } catch (err) {
+      console.error(err);
+      setScanError("Network error while scanning. Please try again.");
+    } finally {
+      setIsScanningImage(false);
+    }
+  };
+
+  const handleCaptureFromCamera = async () => {
+    const video = videoRef.current;
+    if (!video) return;
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth || 1024;
+    canvas.height = video.videoHeight || 1024;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+    stopCamera();
+    await analyzeImageBase64(dataUrl, scanMode);
+  };
+
+  async function handleImageUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    stopCamera();
+    const compressed = await compressImageToJpegBase64(file);
+    await analyzeImageBase64(compressed, scanMode);
   }
 
   async function handleParseText() {
     if (!aiTextQuery.trim()) return;
+    const used = readDailyQuota("ultimatum_ai_text_quota");
+    if (used >= MAX_AI_TEXT_PER_DAY) {
+      setTextError(`Daily limit reached (${MAX_AI_TEXT_PER_DAY}/${MAX_AI_TEXT_PER_DAY} text logs used today). Resets tomorrow.`);
+      return;
+    }
+
     setIsParsingText(true);
     setParsedTextResult(null);
+    setTextError(null);
+    setTextMultiplier(1);
     setIsNetworkFailed(false);
     try {
-      const res = await fetch("https://www.ultimatum.website/api/ai-text-log", {
+      const res = await fetch(getAiApiUrl("/api/ai-text-log"), {
         method: "POST",
         headers: getAuthHeaders(),
-        body: JSON.stringify({ text: aiTextQuery })
+        body: JSON.stringify({ text: aiTextQuery }),
       });
-      if (!res.ok) throw new Error("Network request failed");
       const data = await res.json();
+      if (!res.ok) {
+        setTextError(data?.error || "Could not parse meal.");
+        return;
+      }
       if (data.calories !== undefined) {
-        setParsedTextResult(data);
+        setParsedTextResult({
+          foodName: data.name || aiTextQuery.trim(),
+          calories: Number(data.calories) || 0,
+          protein: Number(data.protein) || 0,
+          carbs: Number(data.carbs) || 0,
+          fats: Number(data.fats) || 0,
+          items: Array.isArray(data.items) ? data.items : [],
+        });
+        setTextsUsedToday(incrementDailyQuota("ultimatum_ai_text_quota"));
       }
     } catch (e) {
       console.error(e);
       setIsNetworkFailed(true);
-      alert("Network Error: Could not reach the server. You may be offline despite your device indicating otherwise.");
+      setTextError("Network Error: Could not reach the server.");
     } finally {
       setIsParsingText(false);
     }
@@ -736,14 +927,12 @@ export default function DietDashboard({ plan: planProp, isOffline: isOfflineProp
             className={`md:flex-1 py-3 md:py-4 text-[9px] md:text-xs font-bold uppercase tracking-widest transition-colors border-r border-neutral-800 flex items-center justify-center gap-1.5 ${activeTab === "ai-text" ? "bg-neutral-900 text-white" : "bg-black text-neutral-500 hover:bg-neutral-950"}`}
           >
             <span>AI Text</span>
-            <span className="text-white font-bold text-[9px] md:text-[10px] lowercase">pro</span>
           </button>
           <button 
             onClick={function() { setActiveTab("ai"); }}
             className={`md:flex-1 py-3 md:py-4 text-[9px] md:text-xs font-bold uppercase tracking-widest transition-colors flex items-center justify-center gap-1.5 ${activeTab === "ai" ? "bg-neutral-900 text-white" : "bg-black text-neutral-500 hover:bg-neutral-950"}`}
           >
             <span>AI Scan</span>
-            <span className="text-white font-bold text-[9px] md:text-[10px] lowercase">pro</span>
           </button>
         </div>
 
@@ -1091,24 +1280,412 @@ export default function DietDashboard({ plan: planProp, isOffline: isOfflineProp
           )}
 
           {activeTab === "ai-text" && (
-            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="py-14 px-4 text-center">
-              <h3 className="text-sm font-black uppercase tracking-[0.25em] text-white mb-2">
-                LOCKED
-              </h3>
-              <p className="text-xs text-neutral-500 font-medium max-w-xs mx-auto leading-relaxed">
-                This feature is currently locked. Use Quick Add or Database search to log your nutrition.
-              </p>
+            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-widest text-neutral-400">
+                  Describe your meal
+                </span>
+                <span className="px-2.5 py-1 rounded-full bg-white/[0.06] text-[10px] font-bold text-neutral-300">
+                  {Math.max(0, MAX_AI_TEXT_PER_DAY - textsUsedToday)} / {MAX_AI_TEXT_PER_DAY} left today
+                </span>
+              </div>
+
+              <div className="relative">
+                <textarea
+                  rows={2}
+                  value={aiTextQuery}
+                  onChange={(e) => setAiTextQuery(e.target.value)}
+                  placeholder="e.g. 2 boiled eggs, 150g cooked rice, 100g grilled chicken"
+                  className="w-full bg-neutral-950 border border-neutral-800 rounded-2xl px-4 py-3 pr-12 text-sm text-white font-medium outline-none focus:border-neutral-500 resize-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleVoiceInput}
+                  title="Voice input"
+                  className={`absolute right-3 top-3 w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
+                    isListening ? "bg-[#9ae62e] text-black animate-pulse" : "bg-white/[0.06] text-neutral-400 hover:text-white"
+                  }`}
+                >
+                  <Mic size={14} />
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  "2 boiled eggs + 2 toast",
+                  "150g chicken breast + 180g rice",
+                  "1 scoop whey + 1 banana",
+                ].map((sample) => (
+                  <button
+                    key={sample}
+                    type="button"
+                    onClick={() => setAiTextQuery(sample)}
+                    className="px-3 py-1 rounded-full bg-white/[0.05] hover:bg-white/[0.1] text-[10px] font-medium text-neutral-400 hover:text-white transition-colors"
+                  >
+                    {sample}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleParseText}
+                disabled={isParsingText || !aiTextQuery.trim() || textsUsedToday >= MAX_AI_TEXT_PER_DAY}
+                className="w-full py-3.5 rounded-2xl bg-[#9ae62e] text-black text-xs font-black uppercase tracking-[0.18em] hover:brightness-105 transition-all disabled:opacity-40 flex items-center justify-center gap-2"
+              >
+                {isParsingText ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
+                <span>{isParsingText ? "Calculating..." : "Calculate Macros"}</span>
+              </button>
+
+              {textError && (
+                <div className="rounded-xl bg-rose-950/30 border border-rose-500/20 px-4 py-3 text-xs text-rose-300 text-center">
+                  {textError}
+                </div>
+              )}
+
+              {parsedTextResult && (() => {
+                const cals = Math.round(parsedTextResult.calories * textMultiplier);
+                const pro = Math.round(parsedTextResult.protein * textMultiplier);
+                const carbs = Math.round(parsedTextResult.carbs * textMultiplier);
+                const fats = Math.round(parsedTextResult.fats * textMultiplier);
+                return (
+                  <div className="rounded-2xl bg-[#0e0e10] border border-white/10 p-4 space-y-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <input
+                        type="text"
+                        value={parsedTextResult.foodName}
+                        onChange={(e) => setParsedTextResult({ ...parsedTextResult, foodName: e.target.value })}
+                        className="bg-transparent text-base font-bold text-white outline-none border-b border-transparent focus:border-white/20 flex-1 min-w-0"
+                      />
+                      <span className="text-lg font-black text-[#9ae62e] shrink-0">{cals} kcal</span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 text-center">
+                      <div className="rounded-xl bg-white/[0.04] py-2.5">
+                        <div className="text-sm font-bold text-white">{pro}g</div>
+                        <div className="text-[10px] text-neutral-400 uppercase tracking-wider">Protein</div>
+                      </div>
+                      <div className="rounded-xl bg-white/[0.04] py-2.5">
+                        <div className="text-sm font-bold text-white">{carbs}g</div>
+                        <div className="text-[10px] text-neutral-400 uppercase tracking-wider">Carbs</div>
+                      </div>
+                      <div className="rounded-xl bg-white/[0.04] py-2.5">
+                        <div className="text-sm font-bold text-white">{fats}g</div>
+                        <div className="text-[10px] text-neutral-400 uppercase tracking-wider">Fats</div>
+                      </div>
+                    </div>
+
+                    {parsedTextResult.items && parsedTextResult.items.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {parsedTextResult.items.map((item, idx) => (
+                          <span key={idx} className="px-2.5 py-1 rounded-full bg-white/[0.05] text-[10px] text-neutral-300">
+                            {item}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500">Portion</span>
+                      <div className="flex gap-1.5">
+                        {[0.5, 1, 1.5, 2].map((mult) => (
+                          <button
+                            key={mult}
+                            type="button"
+                            onClick={() => setTextMultiplier(mult)}
+                            className={`px-3 py-1 rounded-full text-[11px] font-bold transition-all ${
+                              textMultiplier === mult ? "bg-white text-black" : "bg-white/[0.06] text-neutral-400 hover:text-white"
+                            }`}
+                          >
+                            {mult}x
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleAddFood(cals, pro, carbs, fats, parsedTextResult.foodName);
+                          setParsedTextResult(null);
+                          setAiTextQuery("");
+                        }}
+                        className="flex-1 py-3 rounded-xl bg-[#9ae62e] text-black text-xs font-black uppercase tracking-wider hover:brightness-105 transition-all"
+                      >
+                        Log Meal
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const created: SavedMeal = {
+                            id: Date.now().toString() + Math.random().toString(36).slice(2, 6),
+                            name: parsedTextResult.foodName,
+                            calories: cals,
+                            protein: pro,
+                            carbs,
+                            fats,
+                          };
+                          persistSavedMeals([created, ...savedMeals]);
+                          setActiveTab("meals");
+                        }}
+                        className="px-4 py-3 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-white text-xs font-bold uppercase tracking-wider transition-all"
+                      >
+                        Save
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
             </motion.div>
           )}
 
           {activeTab === "ai" && (
-            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="py-14 px-4 text-center">
-              <h3 className="text-sm font-black uppercase tracking-[0.25em] text-white mb-2">
-                LOCKED
-              </h3>
-              <p className="text-xs text-neutral-500 font-medium max-w-xs mx-auto leading-relaxed">
-                This feature is currently locked. Use Quick Add or Database search to log your nutrition.
-              </p>
+            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-4">
+              {/* Hidden native file inputs for mobile camera fallback & gallery */}
+              <input
+                ref={cameraFileInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={handleImageUpload}
+                className="hidden"
+              />
+              <input
+                ref={galleryFileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleImageUpload}
+                className="hidden"
+              />
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-widest text-neutral-400">
+                  {scanMode === "label" ? "Nutrition Label Reader" : "Meal Photo Scanner"}
+                </span>
+                <span className="px-2.5 py-1 rounded-full bg-white/[0.06] text-[10px] font-bold text-neutral-300">
+                  {Math.max(0, MAX_AI_SCANS_PER_DAY - scansUsedToday)} / {MAX_AI_SCANS_PER_DAY} scans left today
+                </span>
+              </div>
+
+              {/* Viewfinder / Preview Frame */}
+              <div className="relative w-full aspect-[4/3] rounded-3xl overflow-hidden bg-[#0a0a0c] border border-white/10 flex flex-col items-center justify-center">
+                {isCameraOpen ? (
+                  <>
+                    <video
+                      ref={videoRef}
+                      playsInline
+                      muted
+                      autoPlay
+                      className="absolute inset-0 w-full h-full object-cover"
+                    />
+                    {/* Minimal Scanner Corner Brackets */}
+                    <div className="pointer-events-none relative z-10 w-48 h-48">
+                      <span className="absolute top-0 left-0 w-7 h-7 border-t-2 border-l-2 border-[#9ae62e] rounded-tl-xl" />
+                      <span className="absolute top-0 right-0 w-7 h-7 border-t-2 border-r-2 border-[#9ae62e] rounded-tr-xl" />
+                      <span className="absolute bottom-0 left-0 w-7 h-7 border-b-2 border-l-2 border-[#9ae62e] rounded-bl-xl" />
+                      <span className="absolute bottom-0 right-0 w-7 h-7 border-b-2 border-r-2 border-[#9ae62e] rounded-br-xl" />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={stopCamera}
+                      className="absolute top-3 right-3 z-20 w-9 h-9 rounded-full bg-black/60 backdrop-blur flex items-center justify-center text-white hover:bg-black/80"
+                    >
+                      <X size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCaptureFromCamera}
+                      aria-label="Capture food photo"
+                      className="absolute bottom-4 z-20 w-14 h-14 rounded-full bg-white p-1 shadow-[0_0_24px_rgba(0,0,0,0.6)] active:scale-95 transition-transform"
+                    >
+                      <span className="block w-full h-full rounded-full border-2 border-black bg-[#9ae62e]" />
+                    </button>
+                  </>
+                ) : scanPreviewUrl ? (
+                  <>
+                    <img src={scanPreviewUrl} alt="Scanned meal" className="absolute inset-0 w-full h-full object-cover opacity-85" />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/30" />
+                    {isScanningImage ? (
+                      <div className="relative z-10 flex flex-col items-center gap-2.5 bg-black/70 backdrop-blur-md px-5 py-3.5 rounded-2xl border border-white/10">
+                        <Loader2 size={22} className="animate-spin text-[#9ae62e]" />
+                        <span className="text-xs font-bold uppercase tracking-widest text-white">
+                          {scanMode === "label" ? "Reading Label..." : "Analyzing Meal..."}
+                        </span>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setScanPreviewUrl(null);
+                          setImageScanResult(null);
+                          setScanError(null);
+                        }}
+                        className="absolute top-3 right-3 z-20 w-8 h-8 rounded-full bg-black/65 backdrop-blur flex items-center justify-center text-white/80 hover:text-white"
+                      >
+                        <X size={15} />
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <div className="flex flex-col items-center text-center px-6 gap-2.5">
+                    <div className="w-12 h-12 rounded-2xl bg-white/[0.06] flex items-center justify-center text-[#9ae62e]">
+                      <Camera size={22} />
+                    </div>
+                    <p className="text-sm font-bold text-white">
+                      Snap a meal or nutrition label
+                    </p>
+                    <p className="text-xs text-neutral-500 max-w-[240px]">
+                      Choose Scan Food, Food Label, or pick a photo from your Gallery below.
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* 3 Cal-AI-inspired Mode Pills in Ultimatum Dark Aesthetic */}
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => startCamera("meal")}
+                  disabled={isScanningImage || scansUsedToday >= MAX_AI_SCANS_PER_DAY}
+                  className={`py-3 px-2 rounded-2xl flex flex-col items-center justify-center gap-1.5 text-[11px] font-bold transition-all disabled:opacity-40 ${
+                    scanMode === "meal" && isCameraOpen
+                      ? "bg-[#9ae62e] text-black"
+                      : "bg-white/[0.06] hover:bg-white/[0.11] text-white"
+                  }`}
+                >
+                  <Camera size={16} />
+                  <span>Scan Food</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => startCamera("label")}
+                  disabled={isScanningImage || scansUsedToday >= MAX_AI_SCANS_PER_DAY}
+                  className={`py-3 px-2 rounded-2xl flex flex-col items-center justify-center gap-1.5 text-[11px] font-bold transition-all disabled:opacity-40 ${
+                    scanMode === "label" && isCameraOpen
+                      ? "bg-[#9ae62e] text-black"
+                      : "bg-white/[0.06] hover:bg-white/[0.11] text-white"
+                  }`}
+                >
+                  <Tag size={16} />
+                  <span>Food Label</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopCamera();
+                    setScanError(null);
+                    galleryFileInputRef.current?.click();
+                  }}
+                  disabled={isScanningImage || scansUsedToday >= MAX_AI_SCANS_PER_DAY}
+                  className="py-3 px-2 rounded-2xl flex flex-col items-center justify-center gap-1.5 text-[11px] font-bold bg-white/[0.06] hover:bg-white/[0.11] text-white transition-all disabled:opacity-40"
+                >
+                  <ImageIcon size={16} />
+                  <span>Gallery</span>
+                </button>
+              </div>
+
+              {scanError && (
+                <div className="rounded-xl bg-rose-950/30 border border-rose-500/20 px-4 py-3 text-xs text-rose-300 text-center">
+                  {scanError}
+                </div>
+              )}
+
+              {/* Interactive Scan Result & Portion Adjuster */}
+              {imageScanResult && (() => {
+                const cals = Math.round(imageScanResult.calories * scanMultiplier);
+                const pro = Math.round(imageScanResult.protein * scanMultiplier);
+                const carbs = Math.round(imageScanResult.carbs * scanMultiplier);
+                const fats = Math.round(imageScanResult.fats * scanMultiplier);
+                return (
+                  <div className="rounded-2xl bg-[#0e0e10] border border-white/10 p-4 space-y-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <input
+                        type="text"
+                        value={imageScanResult.foodName}
+                        onChange={(e) => setImageScanResult({ ...imageScanResult, foodName: e.target.value })}
+                        className="bg-transparent text-base font-bold text-white outline-none border-b border-transparent focus:border-white/20 flex-1 min-w-0"
+                      />
+                      <span className="text-lg font-black text-[#9ae62e] shrink-0">{cals} kcal</span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 text-center">
+                      <div className="rounded-xl bg-white/[0.04] py-2.5">
+                        <div className="text-sm font-bold text-white">{pro}g</div>
+                        <div className="text-[10px] text-neutral-400 uppercase tracking-wider">Protein</div>
+                      </div>
+                      <div className="rounded-xl bg-white/[0.04] py-2.5">
+                        <div className="text-sm font-bold text-white">{carbs}g</div>
+                        <div className="text-[10px] text-neutral-400 uppercase tracking-wider">Carbs</div>
+                      </div>
+                      <div className="rounded-xl bg-white/[0.04] py-2.5">
+                        <div className="text-sm font-bold text-white">{fats}g</div>
+                        <div className="text-[10px] text-neutral-400 uppercase tracking-wider">Fats</div>
+                      </div>
+                    </div>
+
+                    {imageScanResult.items && imageScanResult.items.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {imageScanResult.items.map((item, idx) => (
+                          <span key={idx} className="px-2.5 py-1 rounded-full bg-white/[0.05] text-[10px] text-neutral-300">
+                            {item}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500">Portion</span>
+                      <div className="flex gap-1.5">
+                        {[0.5, 1, 1.5, 2].map((mult) => (
+                          <button
+                            key={mult}
+                            type="button"
+                            onClick={() => setScanMultiplier(mult)}
+                            className={`px-3 py-1 rounded-full text-[11px] font-bold transition-all ${
+                              scanMultiplier === mult ? "bg-white text-black" : "bg-white/[0.06] text-neutral-400 hover:text-white"
+                            }`}
+                          >
+                            {mult}x
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleAddFood(cals, pro, carbs, fats, imageScanResult.foodName);
+                          setImageScanResult(null);
+                          setScanPreviewUrl(null);
+                        }}
+                        className="flex-1 py-3 rounded-xl bg-[#9ae62e] text-black text-xs font-black uppercase tracking-wider hover:brightness-105 transition-all"
+                      >
+                        Log Meal
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const created: SavedMeal = {
+                            id: Date.now().toString() + Math.random().toString(36).slice(2, 6),
+                            name: imageScanResult.foodName,
+                            calories: cals,
+                            protein: pro,
+                            carbs,
+                            fats,
+                          };
+                          persistSavedMeals([created, ...savedMeals]);
+                          setActiveTab("meals");
+                        }}
+                        className="px-4 py-3 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-white text-xs font-bold uppercase tracking-wider transition-all"
+                      >
+                        Save
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
             </motion.div>
           )}
         </div>
