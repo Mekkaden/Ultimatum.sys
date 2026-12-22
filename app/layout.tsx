@@ -15,6 +15,12 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "Project Ultimatum",
   description: "A zero bullshit, evidence based protocol engineered exclusively for natural lifters.",
+  manifest: "/manifest.json",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "Ultimatum",
+  },
 };
 
 export const viewport: Viewport = {
@@ -22,6 +28,8 @@ export const viewport: Viewport = {
   initialScale: 1,
   maximumScale: 1,
   userScalable: false,
+  viewportFit: 'cover',
+  themeColor: '#000000',
 };
 
 import InstallPrompt from "@/components/InstallPrompt";
