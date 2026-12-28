@@ -7,7 +7,7 @@ import DisciplinedAlarmOverlay from './DisciplinedAlarmOverlay';
 
 const PRESETS = [30, 45, 60, 90, 120];
 
-export default function DisciplinedTimer() {
+export default function DisciplinedTimer({ minimal = false }: { minimal?: boolean }) {
   const [mounted, setMounted] = useState(false);
   const [state, setState] = useState<WorkoutTimerState>(globalWorkoutTimerStore.state);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -22,6 +22,16 @@ export default function DisciplinedTimer() {
   }, []);
 
   if (!mounted) {
+    if (minimal) {
+      return (
+        <button
+          aria-label="Workout timer"
+          className="w-10 h-10 flex items-center justify-center rounded-full text-[#9A9AA2]"
+        >
+          <Target size={17} strokeWidth={1.6} />
+        </button>
+      );
+    }
     return (
       <button className="flex items-center justify-center w-8 h-[30px] bg-tracker-bg border border-tracker-border rounded-lg text-tracker-text-soft">
         <Target size={14} strokeWidth={2.2} />
@@ -74,21 +84,43 @@ export default function DisciplinedTimer() {
   return (
     <>
       {/* Trigger badge */}
-      <button
-        onClick={() => setIsModalOpen(true)}
-        className={`flex items-center justify-center h-[30px] rounded-lg bg-tracker-bg border transition-all ${
-          isActive ? 'px-2.5' : 'w-8'
-        } ${badgeBorder}`}
-        title="Workout Timer"
-      >
-        {isActive ? (
-          <span className="text-[11px] font-semibold text-neutral-100 tabular-nums tracking-normal">
-            {formatTime(state.timeLeft)}
-          </span>
-        ) : (
-          <Target size={14} strokeWidth={2.2} />
-        )}
-      </button>
+      {minimal ? (
+        <button
+          type="button"
+          onClick={() => setIsModalOpen(true)}
+          aria-label="Workout timer"
+          style={{ WebkitTapHighlightColor: 'transparent' }}
+          className={`h-10 flex items-center justify-center rounded-full transition-colors touch-manipulation active:bg-white/[0.07] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/40 ${
+            isActive
+              ? 'px-2.5 text-[#F5F5F7] bg-white/[0.06]'
+              : 'w-10 text-[#9A9AA2] hover:text-[#F5F5F7]'
+          }`}
+        >
+          {isActive ? (
+            <span className="text-[11.5px] font-medium text-[#F5F5F7] tabular-nums">
+              {formatTime(state.timeLeft)}
+            </span>
+          ) : (
+            <Target size={17} strokeWidth={1.6} />
+          )}
+        </button>
+      ) : (
+        <button
+          onClick={() => setIsModalOpen(true)}
+          className={`flex items-center justify-center h-[30px] rounded-lg bg-tracker-bg border transition-all ${
+            isActive ? 'px-2.5' : 'w-8'
+          } ${badgeBorder}`}
+          title="Workout Timer"
+        >
+          {isActive ? (
+            <span className="text-[11px] font-semibold text-neutral-100 tabular-nums tracking-normal">
+              {formatTime(state.timeLeft)}
+            </span>
+          ) : (
+            <Target size={14} strokeWidth={2.2} />
+          )}
+        </button>
+      )}
 
       {typeof document !== 'undefined' && createPortal(
         <AnimatePresence>
