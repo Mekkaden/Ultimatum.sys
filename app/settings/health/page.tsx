@@ -182,13 +182,12 @@ export default function ConnectedHealthPage() {
                 {summary.syncedAt ? new Date(summary.syncedAt).toLocaleString() : "Never"}
               </span>
             </div>
-            <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
               {[
                 ["Steps", summary.steps],
                 ["Sleep", summary.sleep],
                 ["Weight", summary.weight],
                 ["Cardio", summary.cardio],
-                ["Heart", summary.heart],
               ].map(([label, value]) => (
                 <div key={String(label)} className="rounded-xl bg-black/50 border border-neutral-900 p-3">
                   <div className="text-lg font-black tabular-nums">{value}</div>
@@ -224,7 +223,6 @@ export default function ConnectedHealthPage() {
             <li>• Sleep sessions become nightly duration logs.</li>
             <li>• Weight readings become weigh-in history in kilograms.</li>
             <li>• Exercise sessions become cardio minutes.</li>
-            <li>• Heart rate and resting heart rate are stored as read-only daily metrics.</li>
           </ul>
           <p className="text-[9px] text-neutral-700 mt-4 leading-relaxed">
             Nothing is written back to Health Connect. Imported rows are tagged and can be removed without

@@ -6,9 +6,7 @@ import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.ExerciseSessionRecord
-import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.Record
-import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.WeightRecord
@@ -59,8 +57,6 @@ class HealthConnectPlugin : Plugin() {
             HealthPermission.getReadPermission(SleepSessionRecord::class),
             HealthPermission.getReadPermission(WeightRecord::class),
             HealthPermission.getReadPermission(ExerciseSessionRecord::class),
-            HealthPermission.getReadPermission(HeartRateRecord::class),
-            HealthPermission.getReadPermission(RestingHeartRateRecord::class),
         )
     }
 
@@ -75,8 +71,6 @@ class HealthConnectPlugin : Plugin() {
             .put("sleep", isRecordTypeGranted(SleepSessionRecord::class, granted))
             .put("weight", isRecordTypeGranted(WeightRecord::class, granted))
             .put("exercise", isRecordTypeGranted(ExerciseSessionRecord::class, granted))
-            .put("heartRate", isRecordTypeGranted(HeartRateRecord::class, granted))
-            .put("restingHeartRate", isRecordTypeGranted(RestingHeartRateRecord::class, granted))
         return types
     }
 
@@ -186,8 +180,6 @@ class HealthConnectPlugin : Plugin() {
                 val sleepByOrigin = mutableMapOf<String, MutableMap<String, Double>>()
                 val exerciseByOrigin = mutableMapOf<String, MutableMap<String, Double>>()
                 val weight = linkedMapOf<String, Double>()
-                val heart = linkedMapOf<String, MutableList<Double>>()
-                val restingHeart = linkedMapOf<String, MutableList<Double>>()
                 val skipped = JSArray()
                 val readTypes = linkedSetOf<String>()
 
@@ -259,25 +251,6 @@ class HealthConnectPlugin : Plugin() {
                     }
                 }
 
-                attempt("heartRate", HeartRateRecord::class) {
-                    client.readRecords(
-                        ReadRecordsRequest(HeartRateRecord::class, timeRangeFilter = TimeRangeFilter.between(start, end))
-                    ).records.forEach { record ->
-                        val date = record.startTime.atZone(zone).toLocalDate().toString()
-                        val bucket = heart.getOrPut(date) { mutableListOf() }
-                        record.samples.forEach { sample -> bucket.add(sample.beatsPerMinute.toDouble()) }
-                    }
-                }
-
-                attempt("restingHeartRate", RestingHeartRateRecord::class) {
-                    client.readRecords(
-                        ReadRecordsRequest(RestingHeartRateRecord::class, timeRangeFilter = TimeRangeFilter.between(start, end))
-                    ).records.forEach { record ->
-                        val date = record.time.atZone(zone).toLocalDate().toString()
-                        restingHeart.getOrPut(date) { mutableListOf() }.add(record.beatsPerMinute.toDouble())
-                    }
-                }
-
                 val steps = maxAcrossOrigins(stepsByOrigin)
                 val sleep = maxAcrossOrigins(sleepByOrigin)
                 val exercise = maxAcrossOrigins(exerciseByOrigin)
@@ -288,8 +261,6 @@ class HealthConnectPlugin : Plugin() {
                         .put("sleepMinutes", recordsToArray(sleep))
                         .put("weightKg", recordsToArray(weight))
                         .put("exerciseMinutes", recordsToArray(exercise))
-                        .put("heartRate", recordsToArray(heart.mapValues { it.value.average() }))
-                        .put("restingHeartRate", recordsToArray(restingHeart.mapValues { it.value.average() }))
                         .put("readTypes", JSArray.from(readTypes.toTypedArray()))
                         .put("skippedTypes", skipped)
                 )
